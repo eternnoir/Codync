@@ -5,16 +5,12 @@ use anyhow::{Result, bail};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
-use super::MAX_PENDING_MESSAGES;
-
-const MAX_REQUEST_HOPS: u8 = 8;
-const _: () = assert!(MAX_REQUEST_HOPS == 8, "limit::NOTICE and its translations say 8");
-pub(super) const MAX_PENDING_MESSAGES_PER_SENDER: usize = 16;
+use crate::system_config::TeamLimits;
 
 /// Nothing waits on a message, so there is no wait graph: capacity and the chain's hop count
 /// bound what bots can start.
 #[derive(Default)]
-pub struct Requests(pub(super) Mutex<RequestState>);
+pub struct Requests(pub(super) Mutex<RequestState>, TeamLimits);
 
 /// A running turn, as bot messages see it.
 #[derive(Clone, Copy)]
@@ -36,6 +32,10 @@ pub(super) struct RequestState {
 }
 
 impl Requests {
+    pub fn new(limits: TeamLimits) -> Self {
+        Self(Mutex::default(), limits)
+    }
+
     #[cfg(test)]
     pub(super) fn reserve_message(&self, from: &str) -> Result<u8> {
         self.reserve_message_in(from, from)
@@ -44,14 +44,15 @@ impl Requests {
     /// Takes one of `from`'s places for a message it sends from `turn`'s running turn: its own, or that of a thread of
     /// its that acts as it. The chain's hops so far are that turn's.
     pub(super) fn reserve_message_in(&self, from: &str, turn: &str) -> Result<u8> {
+        let limits = self.1;
         let mut state = self.0.locked();
-        let hops = state.next_hop(turn)?;
-        if state.messages >= MAX_PENDING_MESSAGES {
+        let hops = state.next_hop(turn, limits.max_request_hops)?;
+        if state.messages >= limits.max_pending_messages {
             bail!("too many pending bot messages");
         }
         let count = state.messages_by_sender.entry(from.to_owned()).or_default();
-        if *count >= MAX_PENDING_MESSAGES_PER_SENDER {
-            bail!("too many pending bot messages from this bot (limit {MAX_PENDING_MESSAGES_PER_SENDER})");
+        if *count >= limits.max_pending_messages_per_sender {
+            bail!("too many pending bot messages from this bot (limit {})", limits.max_pending_messages_per_sender);
         }
         *count += 1;
         state.messages += 1;
@@ -85,7 +86,7 @@ impl Requests {
 
     /// Whether `turn`'s running turn may make no more handoffs.
     pub(super) fn at_hop_limit(&self, turn: &str) -> bool {
-        self.0.locked().at_hop_limit(turn)
+        self.0.locked().at_hop_limit(turn, self.1.max_request_hops)
     }
 
     /// Whether this is the first time `turn`'s running turn was stopped at a limit: the user gets one notice a turn.
@@ -107,14 +108,14 @@ impl Requests {
 }
 
 impl RequestState {
-    fn at_hop_limit(&self, turn: &str) -> bool {
-        matches!(self.active.get(turn), Some(&Turn::Chat(hops)) if hops >= MAX_REQUEST_HOPS)
+    fn at_hop_limit(&self, turn: &str, max_hops: u8) -> bool {
+        matches!(self.active.get(turn), Some(&Turn::Chat(hops)) if hops >= max_hops)
     }
 
-    fn next_hop(&self, from: &str) -> Result<u8> {
-        if self.at_hop_limit(from) {
+    fn next_hop(&self, from: &str, max_hops: u8) -> Result<u8> {
+        if self.at_hop_limit(from, max_hops) {
             bail!(
-                "bot request hop limit ({MAX_REQUEST_HOPS}) reached: the user has a Continue button in the chat to start a new chain; tell them where things stand and end your turn"
+                "bot request hop limit ({max_hops}) reached: the user has a Continue button in the chat to start a new chain; tell them where things stand and end your turn"
             )
         }
         match self.active.get(from) {
@@ -132,6 +133,30 @@ impl RequestState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MAX_REQUEST_HOPS: u8 = TeamLimits::DEFAULT.max_request_hops;
+    const MAX_PENDING_MESSAGES: usize = TeamLimits::DEFAULT.max_pending_messages;
+    const MAX_PENDING_MESSAGES_PER_SENDER: usize = TeamLimits::DEFAULT.max_pending_messages_per_sender;
+
+    #[test]
+    fn configured_limits_replace_the_defaults() {
+        let limits = TeamLimits {
+            max_request_hops: 2,
+            max_pending_messages: 3,
+            max_pending_messages_per_sender: 2,
+            ..TeamLimits::DEFAULT
+        };
+        let requests = Requests::new(limits);
+        requests.start_turn("a", Turn::Chat(2));
+        assert!(requests.reserve_message("a").unwrap_err().to_string().contains("hop limit (2)"));
+        requests.start_turn("a", Turn::Chat(1));
+        requests.start_turn("b", Turn::Chat(0));
+        requests.reserve_message("a").unwrap();
+        requests.reserve_message("a").unwrap();
+        assert!(requests.reserve_message("a").unwrap_err().to_string().contains("(limit 2)"));
+        requests.reserve_message("b").unwrap();
+        assert_eq!(requests.reserve_message("b").unwrap_err().to_string(), "too many pending bot messages");
+    }
 
     #[test]
     fn exhausted_chain_rejects_messages_without_reserving_capacity() {

@@ -455,7 +455,7 @@ async fn failed_message_admission_never_executes_or_leaks_capacity() {
 #[tokio::test]
 async fn hop_limit_refusal_leaves_the_user_a_notice() {
     let f = Fixture::new();
-    // 8: the handoff limit (`requests::MAX_REQUEST_HOPS`).
+    // 8: the default handoff limit (`TeamLimits::max_request_hops`).
     f.hub.team.start_turn("a", Turn::Chat(8));
     let continues = || {
         let history = f.hub.store.history("a", i64::MAX, 100).unwrap();

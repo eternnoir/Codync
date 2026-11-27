@@ -9,11 +9,23 @@ use crate::store::{EntryKind, Lane};
 use anyhow::{Result, anyhow, bail};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
-/// The notice's text, which older clients show without the button. A translation key, so the limits it names are
-/// held to it where they are set (`requests::MAX_REQUEST_HOPS`, `work::MAX_HOPS`).
+/// The notice's text, which older clients show without the button. A translation key for Codync's own limit of 8;
+/// a limit `system.toml` changed is named in English, which no client translates.
 const NOTICE: &str = "This work went on 8 steps in a row without you, the most it can. Continue to let it go on.";
+const NOTICE_LIMIT: u8 = 8;
+
+fn notice(limit: u8) -> Cow<'static, str> {
+    if limit == NOTICE_LIMIT {
+        Cow::Borrowed(NOTICE)
+    } else {
+        Cow::Owned(format!(
+            "This work went on {limit} steps in a row without you, the most it can. Continue to let it go on."
+        ))
+    }
+}
 
 /// Which limit stopped the chain; the `via` of `chain_limit_reached`.
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -25,12 +37,22 @@ pub enum Via {
     Work,
 }
 
+impl Via {
+    /// The limit that stopped it, as `system.toml` set it.
+    fn limit(self, hub: &Hub) -> u8 {
+        match self {
+            Self::Message => hub.system.team.max_request_hops,
+            Self::Work => hub.system.team.max_work_hops,
+        }
+    }
+}
+
 /// `turn`'s running turn, acting in `chat`, was refused at a limit: the user's notice, once a turn.
 pub fn stopped(hub: &Hub, chat: &str, turn: &str, via: Via) {
     if !hub.team.first_stop(turn) {
         return;
     }
-    let data = json!({"text": NOTICE, "style": "info", "continueChain": true});
+    let data = json!({"text": notice(via.limit(hub)), "style": "info", "continueChain": true});
     if hub.add_entry(&Lane::main(chat), EntryKind::Notice, hub.store.max_turn(chat), &data).is_none() {
         tracing::warn!(bot = chat, "couldn't save the handoff limit notice");
         return;
@@ -71,4 +93,15 @@ pub fn continue_chain(hub: &Arc<Hub>, entry_id: &str) -> Result<Value> {
     // Saved, the message is in the chat even when the bot can't take it: with the button back, each press would add one.
     messages::hand_on(hub, &row.config, &entry)?;
     Ok(json!({"entry": entry}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_notice_names_the_limit_that_stopped_the_chain() {
+        assert_eq!(notice(8), NOTICE, "Codync's own limit keeps its translations");
+        assert!(notice(20).starts_with("This work went on 20 steps in a row"));
+    }
 }
