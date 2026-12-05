@@ -488,4 +488,56 @@ mod tests {
         assert!(refuse_bot(Some("bot-1".into())).is_some_and(|v| v["isError"] == true));
         assert!(refuse_bot(None).is_none());
     }
+
+    /// Gemini, and so Antigravity, refuses a session whose server lists an array without `items`
+    /// ("properties[triggers].items: missing field"): every built-in tool schema names them.
+    #[test]
+    fn every_builtin_tool_schema_names_the_items_of_its_arrays() {
+        let mut tools: Vec<(String, Value)> = Vec::new();
+        let mut add = |server: &str, list: Value| {
+            for tool in list.as_array().into_iter().flatten() {
+                let name = tool["name"].as_str().unwrap_or_default();
+                tools.push((format!("{server}/{name}"), tool.clone()));
+            }
+        };
+        add("workflows", crate::workflows::tool_list());
+        add("routines", crate::routines::tools());
+        add("team", crate::chat::team::tools());
+        add("manage", crate::chat::manage::tools());
+        add("memory", crate::chat::memory::tools());
+        add("connectors", crate::market::requests::tools());
+        add("composio", crate::market::composio::tools());
+        add("network", crate::chat::team::assistant::tools());
+        for chat in [ChatOf::Bot, ChatOf::Thread, ChatOf::Room] {
+            add("chat", chat_tools(chat));
+        }
+        assert!(tools.len() > 20, "every built-in server's tools are read here, not just a few");
+        let mut missing = Vec::new();
+        for (tool, schema) in &tools {
+            array_schemas_without_items(&schema["inputSchema"], tool, &mut missing);
+        }
+        assert!(missing.is_empty(), "arrays Gemini refuses: {missing:?}");
+        assert!(tools.iter().any(|(name, _)| name == "workflows/save_workflow"), "the one that failed is checked here");
+    }
+
+    /// The paths of every `type: "array"` without `items` in `schema`.
+    fn array_schemas_without_items(schema: &Value, path: &str, missing: &mut Vec<String>) {
+        match schema {
+            Value::Object(fields) => {
+                let array = fields.get("type").and_then(Value::as_str) == Some("array");
+                if array && !fields.contains_key("items") {
+                    missing.push(path.to_owned());
+                }
+                for (key, value) in fields {
+                    array_schemas_without_items(value, &format!("{path}.{key}"), missing);
+                }
+            }
+            Value::Array(items) => {
+                for (index, value) in items.iter().enumerate() {
+                    array_schemas_without_items(value, &format!("{path}[{index}]"), missing);
+                }
+            }
+            _ => {}
+        }
+    }
 }
