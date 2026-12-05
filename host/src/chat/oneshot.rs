@@ -54,7 +54,7 @@ pub async fn one_shot_with(hub: &Arc<Hub>, cfg: &BotConfig, system: &str, user: 
         crate::market::vault::unlock(hub.clone()).await?;
     }
     let (env, grants) = crate::agent::auth::launch_env(&hub.store, &cfg.backend, profile)?;
-    let candidates = crate::agent::bot::launch_commands(cfg)?;
+    let candidates = crate::agent::bot::launch_commands(cfg, &hub.system.antigravity)?;
     let workspace = cwd.as_str();
     let mut conn = crate::agent::bot::start_first(candidates, &env, |candidate, mut env, _| async move {
         let mut command = [candidate.resolve(|_| {}).await?.acp()];

@@ -35,13 +35,18 @@ pub(crate) async fn start_with(
     extra: &[(&str, &str)],
 ) -> Result<Started> {
     let mut candidates = backends::launch_candidates(backend)?;
+    let dir = probe_dir();
+    // A program `[antigravity]` names starts the agent for every use of it (a bot, a sign-in check, a usage reading).
+    // A reading works in the probe folder, so no bot's `.agents/agy-agent` reaches one.
+    if let Some(cmd) = crate::agent::antigravity::launch(&crate::system_config::current().antigravity, backend, &dir) {
+        candidates = vec![Candidate::Ready(cmd)];
+    }
     // The installed CLI alone when there is one: resolving the registry build can mean a long download.
     if matches!(candidates.first(), Some(Candidate::Ready(_))) {
         candidates.truncate(1);
     }
     let (mut env, mut grants) = launch_env(store, backend, login_profile)?;
     env.extend(extra.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
-    let dir = probe_dir();
     tokio::fs::create_dir_all(&dir).await?;
     let mut last = None;
     let count = candidates.len();

@@ -53,11 +53,18 @@ pub(super) fn codex_config(cfg: &BotConfig) -> Value {
     config
 }
 
-/// Ways to start the bot's agent over ACP, best first: its own command, else its backend's.
-pub(crate) fn launch_commands(cfg: &BotConfig) -> Result<Vec<Candidate>> {
+/// Ways to start the bot's agent over ACP, best first: its own command, else its backend's (`[antigravity]` in
+/// `system.toml` may name the program instead of the build Codync downloads).
+pub(crate) fn launch_commands(
+    cfg: &BotConfig,
+    antigravity: &crate::system_config::Antigravity,
+) -> Result<Vec<Candidate>> {
     Ok(match cfg.command.as_deref().map(str::trim) {
         Some(c) if !c.is_empty() => vec![Candidate::Ready(Cmd { program: c.to_owned(), args: String::new() })],
-        _ => backends::launch_candidates(&cfg.backend)?,
+        _ => match crate::agent::antigravity::launch(antigravity, &cfg.backend, std::path::Path::new(&cfg.cwd)) {
+            Some(cmd) => vec![Candidate::Ready(cmd)],
+            None => backends::launch_candidates(&cfg.backend)?,
+        },
     })
 }
 

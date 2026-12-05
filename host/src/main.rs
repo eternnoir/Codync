@@ -605,6 +605,8 @@ async fn serve(bind: Option<std::net::IpAddr>, port: u16) -> Result<()> {
     // Looked up now, so the first client already reads the real answer.
     git::installed();
     let system = std::sync::Arc::new(tokio::task::spawn_blocking(system_config::SystemConfig::load).await?);
+    // What agents started outside a bot read (`agent::auth`, the usage readers).
+    system_config::init(system.clone());
     let hub = hub::Hub::with_system(store, host_id, identity, token, port, system);
     agent::shim::enable(&hub).await;
     // Before any actor starts, as each takes its own.
