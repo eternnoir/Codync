@@ -89,6 +89,11 @@ impl Actor {
     /// takes folders besides its own.
     fn session_params(&self, servers: &Value, session: Option<&str>) -> Value {
         let mut params = json!({"cwd": self.cfg.cwd, "mcpServers": servers});
+        crate::agent::codemode::Wrapper::new(&self.hub.system.codemode, &crate::service::data_dir()).apply(
+            &self.cfg.backend,
+            std::path::Path::new(&self.cfg.cwd),
+            &mut params,
+        );
         if let Some(sid) = session {
             params["sessionId"] = sid.into();
         }

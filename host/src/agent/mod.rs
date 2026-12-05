@@ -4,6 +4,7 @@
 pub mod antigravity;
 pub mod auth;
 pub mod bot;
+pub mod codemode;
 pub mod elicitation;
 pub mod fallback;
 pub mod gear;
