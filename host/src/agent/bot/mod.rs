@@ -84,94 +84,10 @@ pub struct BotHandle {
 
 pub fn spawn(hub: Arc<Hub>, base: BotConfig) -> BotHandle {
     let (tx, rx) = mpsc::unbounded_channel();
-    let session_id = hub.store.bot(&base.id).ok().flatten().and_then(|b| b.session_id);
-    // The agent its main session runs on: one of its fallbacks, if it was on one when the host stopped.
     let cfg = fallback::resume_step(&hub, &base);
     let interrupted = resumable(&hub.store, &cfg.id).then(|| Lane::main(&cfg.id));
     let kept = hub.adoptions.take(&hub.store, &cfg.id);
-    // A thread's chat is its bot's own work, not the user's words: only the bot dreams, over its own chat.
-    let dreamer =
-        if cfg.is_thread() { mpsc::unbounded_channel().0 } else { memory::spawn_dreamer(hub.clone(), cfg.id.clone()) };
-    let lane = Lane::main(&cfg.id);
-    let fast_support = FastModeSupport::from_stored(hub.store.kv_get(&fast_mode::stored_key(&cfg.id)).as_deref());
-    let support = fast_support.clone();
-    hub.set_runtime(&cfg.id, |r| r.fast_mode = support);
-    let mut versions = crate::agent::versions::Saves::default();
-    versions.ready(&hub, &base);
-    let actor = Actor {
-        hub,
-        base,
-        cfg,
-        conn: None,
-        session_id,
-        run_sessions: HashMap::new(),
-        lane,
-        turn_session: None,
-        active_group: None,
-        active_routine: None,
-        active_workflow: None,
-        routine_deadline: None,
-        routine_timed_out: false,
-        routine_completion: None,
-        session_fresh: false,
-        unfiled: codex_section::Unfiled::default(),
-        profile_resend: HashSet::new(),
-        compacting: None,
-        raw_prompt: false,
-        handoff: None,
-        compaction_notice: None,
-        applied_system: HashMap::new(),
-        dreamer,
-        turn_text: None,
-        versions,
-        turn_entries: Vec::new(),
-        turn_call: None,
-        turn_memory_revision: String::new(),
-        told: None,
-        turn_reminders: 0,
-        turn_context_bytes: 0,
-        announce: None,
-        first_prompt: None,
-        turn: None,
-        queue: VecDeque::new(),
-        steers_in_flight: HashMap::new(),
-        held_done: None,
-        joined_failure: None,
-        active_request: None,
-        task_source: crate::chat::work::Source::Bot,
-        reply_hops: None,
-        host_turn: None,
-        reports: Vec::new(),
-        prompt_call: None,
-        seg: Seg::None,
-        tools: HashMap::new(),
-        detached_before: None,
-        agent_turn: None,
-        done_tx: None,
-        plan_entry: None,
-        last_text: None,
-        sent: Vec::new(),
-        reacted: Reacted::No,
-        joined: false,
-        unheard: Vec::new(),
-        files: files::FileShares::default(),
-        perms: HashMap::new(),
-        asked: HashMap::new(),
-        open_card: None,
-        stop_requested: false,
-        stopped_for_message: false,
-        cancel_deadline: None,
-        exit_tail: None,
-        agent_error: None,
-        restart_before_turn: false,
-        restart_when_free: false,
-        restart_after_turn: false,
-        fast_support,
-        idle_checked: Instant::now(),
-        relay: fallback::Relay::default(),
-        prompt_id: None,
-        rewinding: None,
-    };
+    let actor = Actor::new(hub, base, cfg);
     let task = tokio::spawn(actor.run(rx, interrupted, kept));
     BotHandle { tx, task }
 }
@@ -439,6 +355,101 @@ struct RoutineCompletion {
 type Done = Result<Value>;
 
 impl Actor {
+    fn new(hub: Arc<Hub>, base: BotConfig, cfg: BotConfig) -> Self {
+        let session_id = hub.store.bot(&base.id).ok().flatten().and_then(|b| b.session_id);
+        // A thread's chat is its bot's own work, not the user's words: only the bot dreams, over its own chat.
+        let dreamer = if cfg.is_thread() {
+            mpsc::unbounded_channel().0
+        } else {
+            memory::spawn_dreamer(hub.clone(), cfg.id.clone())
+        };
+        let lane = Lane::main(&cfg.id);
+        let fast_support = FastModeSupport::from_stored(hub.store.kv_get(&fast_mode::stored_key(&cfg.id)).as_deref());
+        let support = fast_support.clone();
+        hub.set_runtime(&cfg.id, |r| r.fast_mode = support);
+        let mut versions = crate::agent::versions::Saves::default();
+        versions.ready(&hub, &base);
+        Self {
+            hub,
+            base,
+            cfg,
+            conn: None,
+            session_id,
+            run_sessions: HashMap::new(),
+            lane,
+            turn_session: None,
+            active_group: None,
+            active_routine: None,
+            active_workflow: None,
+            routine_deadline: None,
+            routine_timed_out: false,
+            routine_completion: None,
+            session_fresh: false,
+            unfiled: codex_section::Unfiled::default(),
+            profile_resend: HashSet::new(),
+            compacting: None,
+            raw_prompt: false,
+            handoff: None,
+            compaction_notice: None,
+            applied_system: HashMap::new(),
+            dreamer,
+            turn_text: None,
+            versions,
+            turn_entries: Vec::new(),
+            turn_call: None,
+            turn_memory_revision: String::new(),
+            told: None,
+            turn_reminders: 0,
+            turn_context_bytes: 0,
+            announce: None,
+            first_prompt: None,
+            turn: None,
+            queue: VecDeque::new(),
+            steers_in_flight: HashMap::new(),
+            held_done: None,
+            joined_failure: None,
+            active_request: None,
+            task_source: crate::chat::work::Source::Bot,
+            reply_hops: None,
+            host_turn: None,
+            reports: Vec::new(),
+            prompt_call: None,
+            seg: Seg::None,
+            tools: HashMap::new(),
+            detached_before: None,
+            agent_turn: None,
+            done_tx: None,
+            plan_entry: None,
+            last_text: None,
+            sent: Vec::new(),
+            reacted: Reacted::No,
+            joined: false,
+            unheard: Vec::new(),
+            files: files::FileShares::default(),
+            perms: HashMap::new(),
+            asked: HashMap::new(),
+            open_card: None,
+            stop_requested: false,
+            stopped_for_message: false,
+            cancel_deadline: None,
+            exit_tail: None,
+            agent_error: None,
+            restart_before_turn: false,
+            restart_when_free: false,
+            restart_after_turn: false,
+            fast_support,
+            idle_checked: Instant::now(),
+            relay: fallback::Relay::default(),
+            prompt_id: None,
+            rewinding: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn test(hub: Arc<Hub>, cfg: BotConfig) -> Self {
+        Self::new(hub, cfg.clone(), cfg)
+    }
+
     /// The running turn is over, with every steer answered (`turn_ended`): it finishes or goes on with the next agent.
     async fn on_turn_done(&mut self, done: Done, done_tx: &mpsc::UnboundedSender<Done>) {
         // Updates sent before the prompt response are already queued; apply them first.

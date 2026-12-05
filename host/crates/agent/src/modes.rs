@@ -505,7 +505,9 @@ mod tests {
     #[test]
     fn ask_me_and_approve_automatically_keep_any_agents_opening_mode() {
         let opencode = json!({"modes": {"currentModeId": "build", "availableModes": [{"id": "build", "name": "build"}, {"id": "plan", "name": "plan"}]}});
-        for (session, backend) in [(claude(), "claude"), (goose(), "goose"), (opencode, "opencode")] {
+        for (session, backend) in
+            [(claude(), "claude"), (goose(), "goose"), (opencode, "opencode"), (antigravity(), "antigravity")]
+        {
             let mut modes = Modes::from_session(&session, backend).unwrap();
             for wanted in [ASK, APPROVE] {
                 assert_eq!(to(&modes, Some(wanted)), None, "{backend} stays in its own for {wanted}");
@@ -518,6 +520,13 @@ mod tests {
         }
         let claude = Modes::from_session(&claude(), "claude").unwrap();
         assert_eq!(claude.under(Some(APPROVE), Ceiling::Ask).map(|m| m.id.as_str()), Some("default"));
+        // Switching antigravity from `auto` to `approveAll` goes back to its opening mode (`default`), never sending `approveAll`.
+        let mut ag = Modes::from_session(&antigravity(), "antigravity").unwrap();
+        assert_eq!(to(&ag, Some(AUTO)).as_deref(), Some("auto"));
+        ag.current = Some("auto".into());
+        assert_eq!(to(&ag, Some(APPROVE)).as_deref(), Some("default"));
+        assert_eq!(ag.under(Some(APPROVE), Ceiling::Ask).map(|m| m.id.as_str()), Some("default"));
+        assert_eq!(ag.under(Some(APPROVE), Ceiling::Auto).map(|m| m.id.as_str()), Some("default"));
         // An agent with a mode by that id runs it (Kimi's Ask).
         let manual = json!({"modes": {"currentModeId": "code", "availableModes": [{"id": "ask", "name": "Ask"}, {"id": "code", "name": "Code"}]}});
         assert_eq!(to(&Modes::from_session(&manual, "kimi").unwrap(), Some(ASK)).as_deref(), Some("ask"));

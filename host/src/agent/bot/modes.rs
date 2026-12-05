@@ -201,7 +201,13 @@ impl Actor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::bot::{Actor, Conn};
+    use crate::hub::Hub;
+    use crate::store::{BotConfig, Store};
+    use codync_agent::acp::Acp;
+    use codync_agent::modes::{APPROVE, AUTO};
     use codync_network::Access;
+    use std::path::Path;
 
     #[test]
     fn a_network_rule_holds_a_turn_to_ask_or_auto() {
@@ -209,5 +215,113 @@ mod tests {
         assert_eq!(ceiling(Access::Auto), Some(Ceiling::Auto));
         assert_eq!(ceiling(Access::Allow), None);
         assert_eq!(ceiling(Access::Deny), None);
+    }
+
+    fn ag_session() -> Value {
+        json!({
+            "sessionId": "s1",
+            "configOptions": [{
+                "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
+                "options": [
+                    {"value": "default", "name": "Default"},
+                    {"value": "accept-edits", "name": "Accept edits"},
+                    {"value": "auto", "name": "Auto"},
+                    {"value": "plan", "name": "Plan"},
+                ]
+            }]
+        })
+    }
+
+    #[tokio::test]
+    async fn antigravity_never_receives_approve_all_on_start_or_live_switch_from_auto() {
+        let dir = std::env::temp_dir().join(format!("codync-bot-modes-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let script = dir.join("ag_mode_agent.py");
+        let log_path = dir.join("calls.jsonl");
+        std::fs::write(
+            &script,
+            r#"import json, sys
+mode = "default"
+def send(v):
+    print(json.dumps({"jsonrpc": "2.0", **v}), flush=True)
+def opts():
+    return {"configOptions": [{"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": mode, "options": [
+        {"value": "default", "name": "Default"},
+        {"value": "accept-edits", "name": "Accept edits"},
+        {"value": "auto", "name": "Auto"},
+        {"value": "plan", "name": "Plan"},
+    ]}]}
+for line in sys.stdin:
+    m = json.loads(line)
+    method, rid = m.get("method"), m.get("id")
+    if method is None or rid is None:
+        continue
+    params = m.get("params", {})
+    if method in ("session/set_config_option", "session/set_mode"):
+        with open("calls.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps({"method": method, "params": params}) + "\n")
+        if method == "session/set_config_option":
+            mode = params["value"]
+            send({"id": rid, "result": opts()})
+        else:
+            mode = params["modeId"]
+            send({"id": rid, "result": {}})
+    else:
+        send({"id": rid, "result": {}})
+"#,
+        )
+        .expect("write script");
+
+        let command = codync_agent::shell::python(&script);
+        let cwd = dir.to_string_lossy().into_owned();
+        let store = Store::open(Path::new(":memory:")).expect("memory store");
+        let identity = crate::remote::identity::Identity::load_or_create(&dir).expect("identity");
+        let hub = Hub::new(store, "bot-modes-unit".into(), identity, "test".into(), 0);
+
+        let (acp, rx) = Acp::spawn(&command, &cwd, &[]).expect("spawn fake agy");
+        let mut cfg: BotConfig = serde_json::from_value(json!({
+            "id": "ag-bot", "name": "Ag", "backend": "antigravity", "cwd": cwd, "mode": APPROVE
+        }))
+        .expect("bot config");
+        let mut actor = Actor::test(hub.clone(), cfg.clone());
+        actor.conn = Some(Conn::new(acp.clone(), rx, json!({"protocolVersion": 1}), &command));
+        actor.note_modes("s1", &ag_session());
+
+        // Starting in `approveAll`: keeps opening mode (`default`), sends nothing to `agy`.
+        actor.sync_mode("s1").await.expect("sync approveAll");
+        assert!(!log_path.exists(), "starting in approveAll must not send set_config_option/set_mode");
+        assert!(hub.ceilings.approves_agent_requests(&actor.cfg));
+        assert!(hub.ceilings.approves_by_itself(&actor.cfg));
+
+        // Switching to `auto`: sends `"auto"`, never `"approveAll"`.
+        cfg.mode = Some(AUTO.into());
+        actor.cfg = cfg.clone();
+        actor.mode_changed().await;
+        actor.sync_mode("s1").await.expect("sync auto");
+        let log = std::fs::read_to_string(&log_path).expect("calls.jsonl after auto");
+        assert!(log.contains(r#""value": "auto""#), "{log}");
+        assert!(!log.contains("approveAll"), "{log}");
+        assert_eq!(actor.conn.as_ref().unwrap().modes.get("s1").unwrap().current.as_deref(), Some("auto"));
+
+        // Live mid-turn switch from `auto` -> `approveAll`: switches `agy` back to `default`, never sends `approveAll`.
+        cfg.mode = Some(APPROVE.into());
+        actor.cfg = cfg;
+        actor.turn = Some(1);
+        actor.turn_session = Some("s1".into());
+        actor.mode_changed().await;
+
+        let log = std::fs::read_to_string(&log_path).expect("calls.jsonl after live switch");
+        let calls: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[1]["method"], "session/set_config_option");
+        assert_eq!(calls[1]["params"]["value"], "default");
+        assert!(!log.contains("approveAll"), "{log}");
+        let conn = actor.conn.as_ref().unwrap();
+        assert_eq!(conn.modes.get("s1").unwrap().current.as_deref(), Some("default"));
+        assert!(conn.mode_set.contains("s1"));
+        assert!(hub.ceilings.approves_agent_requests(&actor.cfg));
+
+        acp.kill().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

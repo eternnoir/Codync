@@ -72,11 +72,17 @@ pub async fn models(store: &Store, backend: &str, login_profile: Option<&str>) -
     Ok(catalog)
 }
 
-/// An agent that lists no modes is offered Codync's two instead, in the same place: Ask (what it asks about waits
-/// for the user) and Approve automatically (`codync_agent::modes::{ASK, APPROVE}`).
+/// An agent that lists no modes is offered Codync's two instead: Ask (what it asks about waits for the user) and
+/// Approve automatically (`codync_agent::modes::{ASK, APPROVE}`). One that lists modes without a bypass / asks-nothing
+/// mode of its own (e.g. Antigravity, OpenCode) is also offered Approve automatically so users can opt into
+/// auto-approving its tool requests without duplicating it on agents that already have bypass / full access / YOLO.
 fn offer_own_modes(catalog: &mut Value) {
-    if catalog["modes"].as_array().is_none_or(Vec::is_empty) {
+    let Some(modes) = catalog["modes"].as_array_mut().filter(|m| !m.is_empty()) else {
         catalog["modes"] = own_modes();
+        return;
+    };
+    if !modes.iter().any(|m| codync_agent::modes::asks_nothing(m["id"].as_str())) {
+        modes.push(approve_mode());
     }
 }
 
@@ -90,9 +96,16 @@ fn own_modes() -> Value {
     json!([
         {"id": codync_agent::modes::ASK, "name": "Ask me",
          "description": "You'll get an approval card and a notification whenever the agent asks."},
-        {"id": codync_agent::modes::APPROVE, "name": "Approve automatically",
-         "description": "Tool requests are approved automatically. Your agent's own settings (like Claude Code's permission rules) still apply."},
+        approve_mode(),
     ])
+}
+
+fn approve_mode() -> Value {
+    json!({
+        "id": codync_agent::modes::APPROVE,
+        "name": "Approve automatically",
+        "description": "Tool requests are approved automatically. Your agent's own settings (like Claude Code's permission rules) still apply.",
+    })
 }
 
 #[cfg(test)]
@@ -102,18 +115,67 @@ mod tests {
 
     #[test]
     fn an_agent_without_modes_is_offered_codyncs_own() {
-        let ids = |modes: Value| {
+        let offered = |modes: Value| {
             let mut catalog = json!({"models": [], "modes": modes});
             offer_own_modes(&mut catalog);
-            catalog["modes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|m| m["id"].as_str().unwrap().to_owned())
-                .collect::<Vec<_>>()
+            catalog["modes"].as_array().unwrap().clone()
         };
+        let ids =
+            |modes: Value| offered(modes).into_iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         assert_eq!(ids(json!([])), ["ask", "approveAll"]);
-        assert_eq!(ids(json!([{"id": "plan", "name": "Plan"}])), ["plan"], "its own modes stay its only ones");
+        assert_eq!(ids(Value::Null), ["ask", "approveAll"]);
+
+        // Agents with modes but no native bypass / asks-nothing mode get `approveAll` appended.
+        assert_eq!(
+            ids(json!([
+                {"id": "auto", "name": "Auto"},
+                {"id": "default", "name": "Default"},
+                {"id": "accept-edits", "name": "Accept edits"},
+                {"id": "plan", "name": "Plan"},
+            ])),
+            ["auto", "default", "accept-edits", "plan", "approveAll"],
+            "antigravity keeps its modes and offers Approve automatically"
+        );
+        let opencode = offered(json!([{"id": "build", "name": "build"}, {"id": "plan", "name": "plan"}]));
+        let opencode_ids: Vec<&str> = opencode.iter().map(|m| m["id"].as_str().unwrap()).collect();
+        assert_eq!(opencode_ids, ["build", "plan", "approveAll"]);
+        assert_eq!(opencode.last().unwrap(), &approve_mode());
+
+        // Agents that already advertise a native bypass / asks-nothing mode do not duplicate `approveAll`.
+        assert_eq!(
+            ids(json!([
+                {"id": "auto", "name": "Auto"},
+                {"id": "default", "name": "Manual"},
+                {"id": "acceptEdits", "name": "Accept edits"},
+                {"id": "plan", "name": "Plan"},
+                {"id": "bypassPermissions", "name": "Bypass permissions"},
+            ])),
+            ["auto", "default", "acceptEdits", "plan", "bypassPermissions"],
+            "claude already has bypassPermissions"
+        );
+        assert_eq!(
+            ids(json!([
+                {"id": "auto", "name": "Auto review"},
+                {"id": "read-only", "name": "Read-only"},
+                {"id": "agent-full-access", "name": "Full access"},
+            ])),
+            ["auto", "read-only", "agent-full-access"],
+            "codex already has agent-full-access"
+        );
+        assert_eq!(
+            ids(json!([
+                {"id": "default", "name": "Default"},
+                {"id": "autoEdit", "name": "Auto Edit"},
+                {"id": "yolo", "name": "YOLO"},
+            ])),
+            ["default", "autoEdit", "yolo"],
+            "autohand / gemini already has yolo"
+        );
+        assert_eq!(
+            ids(json!([{"id": "ask", "name": "Ask me"}, approve_mode()])),
+            ["ask", "approveAll"],
+            "already has approveAll"
+        );
     }
 
     #[tokio::test]

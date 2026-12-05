@@ -90,9 +90,9 @@ impl Ceilings {
         self.own_action(bot) == Approved::Mode
     }
 
-    /// Whether a request the agent itself asks in a turn is approved without a card: only on an agent without modes
-    /// set to Approve automatically ([`codync_agent::modes::APPROVE`]), and never under a ceiling. In any of its own
-    /// modes, what the agent asks comes to the user: that mode decided it should.
+    /// Whether a request the agent itself asks in a turn is approved without a card: when the bot is set to Approve
+    /// automatically ([`codync_agent::modes::APPROVE`]), and never under a ceiling. In any of the agent's own modes,
+    /// what the agent asks comes to the user: that mode decided it should.
     pub fn approves_agent_requests(&self, bot: &BotConfig) -> bool {
         bot.mode.as_deref() == Some(codync_agent::modes::APPROVE) && !self.holds(&bot.id)
     }
