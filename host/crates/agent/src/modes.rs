@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// The mode where the agent itself decides what is safe and asks only about the rest. Codync's name for it, and
-/// Claude's id: an agent that calls it something else (Codex's `agent`, "Auto review") is listed under it.
+/// Claude's / Antigravity's id: an agent that calls it something else (Codex's `agent`, "Auto review") is listed under
+/// it.
 pub const AUTO: &str = "auto";
 
 /// Codync's own, on any agent: it works in the mode its session opened in, and what it asks about waits for the user.
@@ -241,11 +242,11 @@ pub fn asks_nothing(mode: Option<&str>) -> bool {
     mode.and_then(rank) == Some(FREE_RANK)
 }
 
-/// The agent's Auto mode: Claude's `auto`, or one named "Auto review" (Codex's `agent`). Only these: another agent's
-/// `auto` may approve everything without asking (Goose's).
+/// The agent's Auto mode: Claude's `auto`, Antigravity's `auto`, or one named "Auto review" (Codex's `agent`).
+/// Only these: another agent's `auto` may approve everything without asking (Goose's).
 fn auto_mode<'a>(backend: &str, list: &'a [Mode]) -> Option<&'a Mode> {
     list.iter()
-        .find(|m| backend == "claude" && m.id == AUTO)
+        .find(|m| matches!(backend, "claude" | "antigravity") && m.id == AUTO)
         .or_else(|| list.iter().find(|m| m.name.eq_ignore_ascii_case("auto review")))
 }
 
@@ -304,6 +305,14 @@ mod tests {
             {"id": "chat", "name": "chat"}]}})
     }
 
+    fn antigravity() -> Value {
+        json!({"configOptions": [{"id": "mode", "category": "mode", "type": "select", "currentValue": "default", "options": [
+            {"value": "default", "name": "Default", "description": "Ask before edits and commands, per your permission settings."},
+            {"value": "accept-edits", "name": "Accept edits", "description": "Approve file edits in the workspace without asking."},
+            {"value": "auto", "name": "Auto", "description": "Approve edits and safe commands; ask before irreversible actions."},
+            {"value": "plan", "name": "Plan", "description": "Plan carefully before executing a task."}]}]})
+    }
+
     fn to(modes: &Modes, wanted: Option<&str>) -> Option<String> {
         match switch(Some(modes), wanted) {
             Switch::To(mode) => Some(mode.id.clone()),
@@ -320,6 +329,11 @@ mod tests {
         assert_eq!(to(&claude, Some(AUTO)).as_deref(), Some("auto"));
         assert_eq!(to(&claude, Some("plan")).as_deref(), Some("plan"));
         assert_eq!(to(&claude, Some("default")), None, "already in it");
+        let antigravity = Modes::from_session(&antigravity(), "antigravity").unwrap();
+        assert_eq!(antigravity.config_id.as_deref(), Some("mode"));
+        assert_eq!(to(&antigravity, Some(AUTO)).as_deref(), Some("auto"));
+        assert_eq!(to(&antigravity, Some("accept-edits")).as_deref(), Some("accept-edits"));
+        assert_eq!(to(&antigravity, Some("default")), None, "already in it");
         let codex = Modes::from_session(&codex(), "codex").unwrap();
         assert_eq!(to(&codex, Some(AUTO)), None, "its Auto review is where it starts");
         assert_eq!(to(&codex, Some("read-only")).as_deref(), Some("read-only"));
@@ -464,6 +478,14 @@ mod tests {
             claude[1],
             json!({"id": "default", "name": "Manual", "description": "Always ask before making changes."})
         );
+        let ag = Modes::from_session(&antigravity(), "antigravity").unwrap();
+        let ag_catalog = ag.catalog();
+        let ag_ids: Vec<&str> = ag_catalog.as_array().unwrap().iter().filter_map(|m| m["id"].as_str()).collect();
+        assert_eq!(ag_ids, ["auto", "default", "accept-edits", "plan"]);
+        assert_eq!(ag_catalog[0]["name"], "Auto");
+        assert_eq!(ag.under(Some(AUTO), Ceiling::Ask).map(|m| m.id.as_str()), Some("default"));
+        assert_eq!(ag.under(Some(AUTO), Ceiling::Auto).map(|m| m.id.as_str()), Some("auto"));
+        assert_eq!(ag.stand_in(AUTO).map(|m| m.id.as_str()), Some("auto"));
         // A description that already ends a sentence keeps its own mark.
         assert_eq!(sentence("Plan first!".into()), "Plan first!");
     }
