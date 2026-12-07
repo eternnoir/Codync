@@ -6,9 +6,9 @@ use crate::update::release;
 use anyhow::{Context, Result, ensure};
 
 /// Installs release `version` over the running binary; refused for a version not newer than this one, a
-/// development build, or a binary in a folder the keeper can't write.
+/// development or fork build, or a binary in a folder the keeper can't write.
 pub async fn install(version: &str) -> Result<()> {
-    crate::environment::Environment::current().require_release_updates()?;
+    crate::update::require_release_updates()?;
     let wanted = semver::Version::parse(version).context("not a release version")?;
     let current = semver::Version::parse(env!("CARGO_PKG_VERSION"))?;
     ensure!(wanted > current, "the keeper already runs {current}");
