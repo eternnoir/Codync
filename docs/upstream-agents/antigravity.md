@@ -59,3 +59,8 @@ Checked 2026-11-15 for threads ([spikes](../archive/background-tasks-plan-2026-1
 
 Checked 2026-12-05 with antigravity-acp 1.5.2 (`hold: gate`): no read-only mode, but its default mode asks before every
 tool call, `ls` included; options `allow`, `allow_always`, `deny`. The host's gate answers each one.
+
+In this fork, `system.toml`'s `[antigravity]` layers optional overrides (`command`, `args`, `agent_file`,
+`read_agent_file`) on top of the built-in `agy` launcher above: unset, it keeps Codync's auto-detection and login
+isolation; on `agy acp` CLI starts (never on the `antigravity-acp` registry fallback), a workspace's `.agents/agy-agent`
+adds `--agent <name>`. See [system settings](../reference/system-settings.md#antigravity).
