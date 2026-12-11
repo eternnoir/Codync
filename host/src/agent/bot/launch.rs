@@ -60,11 +60,15 @@ pub(super) fn codex_config(cfg: &BotConfig) -> Value {
     config
 }
 
-/// Ways to start the bot's agent over ACP, best first: its own command, else its backend's.
-pub(crate) async fn launch_commands(cfg: &BotConfig) -> Result<Launch> {
+/// Ways to start the bot's agent over ACP, best first: its own command, else its backend's (`[antigravity]` in
+/// `system.toml` may override `agy`).
+pub(crate) async fn launch_commands(
+    cfg: &BotConfig,
+    antigravity: &crate::system_config::Antigravity,
+) -> Result<Launch> {
     Ok(match cfg.command.as_deref().map(str::trim) {
         Some(c) if !c.is_empty() => vec![Candidate::Ready(Cmd { program: c.to_owned(), args: String::new() })].into(),
-        _ => backends::launch_candidates_async(&cfg.backend).await?,
+        _ => crate::agent::antigravity::launch_candidates(antigravity, &cfg.backend).await?,
     })
 }
 
@@ -72,13 +76,15 @@ pub(crate) async fn launch_commands(cfg: &BotConfig) -> Result<Launch> {
 /// (the bot's own command, the harness's CLI or the registry build). Fails when that server can't serve the login.
 pub(crate) async fn resolve_candidate(
     cfg: &BotConfig,
+    antigravity: &crate::system_config::Antigravity,
+    cwd: Option<&std::path::Path>,
     candidate: Candidate,
     env: &[(String, String)],
     progress: impl Fn(&str),
 ) -> Result<(Cmd, Server)> {
     let server = Server::of(&candidate, has_own_command(cfg));
     let cmd = candidate.resolve(progress).await?;
-    Ok((backends::prepare_launch(&cfg.backend, server, cmd, env).await?, server))
+    Ok((crate::agent::antigravity::prepare_launch(antigravity, &cfg.backend, server, cmd, env, cwd).await?, server))
 }
 
 fn has_own_command(cfg: &BotConfig) -> bool {
@@ -463,6 +469,8 @@ mod tests {
         let agy_bot = bot("antigravity", None);
         let (cli_cmd, server) = resolve_candidate(
             &agy_bot,
+            &crate::system_config::Antigravity::DEFAULT,
+            None,
             Candidate::Ready(Cmd { program: "/bin/agy".into(), args: String::new() }),
             &env,
             |_| {},
@@ -488,7 +496,10 @@ mod tests {
             };
             let first = candidates.into_iter().next().expect("Ready candidate");
             assert!(matches!(first, Candidate::Ready(_)));
-            let (resolved, server) = resolve_candidate(&agy_bot, first, &env, |_| {}).await.expect("resolve");
+            let (resolved, server) =
+                resolve_candidate(&agy_bot, &crate::system_config::Antigravity::DEFAULT, None, first, &env, |_| {})
+                    .await
+                    .expect("resolve");
             assert_eq!(server, Server::Cli);
             assert_eq!(
                 resolved.acp(),
@@ -501,15 +512,26 @@ mod tests {
 
         let custom = bot("antigravity", Some("/custom/my-agy acp"));
         let own = Candidate::Ready(Cmd { program: "/custom/my-agy acp".into(), args: String::new() });
-        let (custom_cmd, server) = resolve_candidate(&custom, own, &env, |_| {}).await.expect("resolve custom");
+        let (custom_cmd, server) =
+            resolve_candidate(&custom, &crate::system_config::Antigravity::DEFAULT, None, own, &env, |_| {})
+                .await
+                .expect("resolve custom");
         assert_eq!(server, Server::Custom);
         assert_eq!(custom_cmd.program, "/custom/my-agy acp");
         assert_eq!(custom_cmd.args, "");
 
         let par = json!({"protocolVersion": 1, "agentInfo": {"name": "legacy-par", "version": "0.1.0"}});
         let (build_agent, build_root) = installed_build(&par);
-        let (build_cmd, server) =
-            resolve_candidate(&agy_bot, Candidate::Build(build_agent.clone()), &env, |_| {}).await.expect("build");
+        let (build_cmd, server) = resolve_candidate(
+            &agy_bot,
+            &crate::system_config::Antigravity::DEFAULT,
+            None,
+            Candidate::Build(build_agent.clone()),
+            &env,
+            |_| {},
+        )
+        .await
+        .expect("build");
         assert_eq!(server, Server::Registry);
         assert!(!build_cmd.acp().contains("--gemini-dir"), "build fallback must not receive agy-only flags");
 
@@ -525,7 +547,15 @@ mod tests {
         let conn = start_first(&hub, &agy_bot, candidates, &env, |candidate, env, _| {
             let agy_bot = &agy_bot;
             async move {
-                let (cmd, server) = resolve_candidate(agy_bot, candidate, &env, |_| {}).await?;
+                let (cmd, server) = resolve_candidate(
+                    agy_bot,
+                    &crate::system_config::Antigravity::DEFAULT,
+                    None,
+                    candidate,
+                    &env,
+                    |_| {},
+                )
+                .await?;
                 let (budget, background) = (Duration::from_secs(10), Background::Unreported);
                 start_agent("antigravity", server, &cmd.acp(), "/tmp", &env, budget, background).await
             }
@@ -567,7 +597,15 @@ mod tests {
             start_first(&hub, &agy_bot, candidates, &env, |candidate, env, _| {
                 let agy_bot = &agy_bot;
                 async move {
-                    let (cmd, server) = resolve_candidate(agy_bot, candidate, &env, |_| {}).await?;
+                    let (cmd, server) = resolve_candidate(
+                        agy_bot,
+                        &crate::system_config::Antigravity::DEFAULT,
+                        None,
+                        candidate,
+                        &env,
+                        |_| {},
+                    )
+                    .await?;
                     let (budget, background) = (Duration::from_secs(10), Background::Unreported);
                     start_agent("antigravity", server, &cmd.acp(), "/tmp", &env, budget, background).await
                 }
@@ -620,7 +658,15 @@ mod tests {
             let conn = start_first(&hub, &agy_bot, candidates, &env, |candidate, env, _| {
                 let agy_bot = &agy_bot;
                 async move {
-                    let (cmd, server) = resolve_candidate(agy_bot, candidate, &env, |_| {}).await?;
+                    let (cmd, server) = resolve_candidate(
+                        agy_bot,
+                        &crate::system_config::Antigravity::DEFAULT,
+                        None,
+                        candidate,
+                        &env,
+                        |_| {},
+                    )
+                    .await?;
                     let (budget, background) = (Duration::from_secs(10), Background::Unreported);
                     start_agent("antigravity", server, &cmd.acp(), "/tmp", &env, budget, background).await
                 }

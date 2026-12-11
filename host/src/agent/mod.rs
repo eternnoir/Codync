@@ -1,8 +1,10 @@
 //! Driving coding agents: harness discovery, the ACP registry, sign-in, setup
 //! terminals and the per-bot actor that runs turns over ACP.
 
+pub mod antigravity;
 pub mod auth;
 pub mod bot;
+pub mod codemode;
 pub mod elicitation;
 pub mod fallback;
 pub mod gear;

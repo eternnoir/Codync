@@ -89,6 +89,11 @@ impl Actor {
     /// takes folders besides its own.
     fn session_params(&self, servers: &Value, session: Option<&str>) -> Value {
         let mut params = json!({"cwd": self.cfg.cwd, "mcpServers": servers});
+        crate::agent::codemode::Wrapper::new(&self.hub.system.codemode, &crate::service::data_dir()).apply(
+            &self.cfg.backend,
+            std::path::Path::new(&self.cfg.cwd),
+            &mut params,
+        );
         if let Some(sid) = session {
             params["sessionId"] = sid.into();
         }
@@ -201,7 +206,15 @@ impl Actor {
         budget: Duration,
         progress: impl Fn(&str),
     ) -> Result<Conn> {
-        let (cmd, server) = resolve_candidate(&self.cfg, candidate, &env, progress).await?;
+        let (cmd, server) = resolve_candidate(
+            &self.cfg,
+            &self.hub.system.antigravity,
+            Some(std::path::Path::new(&self.cfg.cwd)),
+            candidate,
+            &env,
+            progress,
+        )
+        .await?;
         let mut command = [cmd.acp()];
         // A user-scope `codync` network server the agent loads knows it serves a bot.
         env.push((crate::mcp::BOT_ENV.into(), self.cfg.id.clone()));
@@ -261,7 +274,7 @@ impl Actor {
                 let msg = msg.to_owned();
                 hub.set_runtime(&id, |r| r.activity = msg);
             };
-            let candidates = launch_commands(&self.cfg).await?;
+            let candidates = launch_commands(&self.cfg, &self.hub.system.antigravity).await?;
             // Keys saved from an "environment variable" sign-in, and what the harness needs to start.
             let profile = self.cfg.login_profile.as_deref();
             let on_profile = crate::agent::login_profiles::prepare(&self.hub, &self.cfg.backend, profile).await?;

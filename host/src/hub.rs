@@ -138,6 +138,8 @@ pub struct Hub {
     pub routines: crate::routines::Routines,
     pub workflows: crate::workflows::Workflows,
     pub team: crate::chat::team::Requests,
+    /// What `system.toml` names (its defaults when there is none).
+    pub system: Arc<crate::system_config::SystemConfig>,
     pub ceilings: crate::chat::team::Ceilings,
     /// The team lock: changes to the team through `manage`, one at a time.
     pub team_writes: crate::chat::manage::Writes,
@@ -225,7 +227,21 @@ impl Hub {
             || self.terms.busy()
     }
 
+    /// A hub with the default system settings, for tests.
+    #[cfg(test)]
     pub fn new(store: Store, host_id: String, identity: Identity, token: String, port: u16) -> Arc<Self> {
+        Self::with_system(store, host_id, identity, token, port, Arc::default())
+    }
+
+    /// A hub with the settings `system.toml` named (`main`'s `serve`).
+    pub fn with_system(
+        store: Store,
+        host_id: String,
+        identity: Identity,
+        token: String,
+        port: u16,
+        system: Arc<crate::system_config::SystemConfig>,
+    ) -> Arc<Self> {
         #[cfg(test)]
         crate::agent::init_runtime();
         let (events, _) = broadcast::channel(1024);
@@ -238,6 +254,7 @@ impl Hub {
             routines: crate::routines::Routines::default(),
             workflows: crate::workflows::Workflows::default(),
             team: crate::chat::team::Requests::default(),
+            system,
             ceilings: crate::chat::team::Ceilings::default(),
             team_writes: crate::chat::manage::Writes::default(),
             control: crate::chat::team::control::Control::default(),

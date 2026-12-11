@@ -31,6 +31,7 @@ mod screen;
 mod send_cli;
 mod service;
 mod store;
+mod system_config;
 mod tui;
 mod update;
 mod usage;
@@ -610,7 +611,10 @@ async fn serve(bind: Option<std::net::IpAddr>, port: u16) -> Result<()> {
     let login_path = tokio::task::spawn_blocking(backends::hydrate_path).await?;
     // Looked up now, so the first client already reads the real answer.
     git::installed();
-    let hub = hub::Hub::new(store, host_id, identity, token, port);
+    let system = std::sync::Arc::new(tokio::task::spawn_blocking(system_config::SystemConfig::load).await?);
+    // What agents started outside a bot read (`agent::auth`, the usage readers).
+    system_config::init(system.clone());
+    let hub = hub::Hub::with_system(store, host_id, identity, token, port, system);
     agent::shim::enable(&hub).await;
     // Before any actor starts, as each takes its own.
     hub.adoptions.restore(&hub).await;

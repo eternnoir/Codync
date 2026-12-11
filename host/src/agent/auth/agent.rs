@@ -45,7 +45,8 @@ pub(crate) async fn start_with(
     login_profile: Option<&str>,
     extra: &[(&str, &str)],
 ) -> Result<Started> {
-    let launch = backends::launch_candidates_async(backend).await?;
+    let launch =
+        crate::agent::antigravity::launch_candidates(&crate::system_config::current().antigravity, backend).await?;
     let trail = LaunchTrail::new(backend, launch.cli_skipped);
     let candidates = auth_candidates(backend, launch.candidates);
     let (mut env, grants) = launch_env(store, backend, login_profile)?;
@@ -74,7 +75,17 @@ async fn start_candidates(
             Some(e)
         };
         let prepared = match candidate.resolve(|_| {}).await {
-            Ok(cmd) => backends::prepare_launch(backend, server, cmd, env).await,
+            Ok(cmd) => {
+                crate::agent::antigravity::prepare_launch(
+                    &crate::system_config::current().antigravity,
+                    backend,
+                    server,
+                    cmd,
+                    env,
+                    None,
+                )
+                .await
+            }
             Err(e) => Err(e),
         };
         let cmd = match prepared {
